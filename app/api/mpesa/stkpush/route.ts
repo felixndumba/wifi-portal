@@ -372,7 +372,7 @@ export async function POST(request: Request) {
           paymentInitiated: true,
           checkoutRequestId,
           error:
-            "Safaricom accepted the payment request, but the payment record could not be saved. Check the database before trying again.",
+            "Safaricom accepted the payment request, but the payment record could not be saved.Contact support for assistance",
         },
         { status: 500 }
       );
