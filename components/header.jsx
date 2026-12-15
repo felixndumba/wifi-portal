@@ -30,11 +30,11 @@ export default function Header() {
   };
 
   return (
-    <div className="text-center mt-10">
+    <div className="text-center mt-3">
       <Link href="/"> 
         <h1 className="text-5xl font-bold cursor-pointer hover:opacity-90 transition-opacity">
-          <span className="text-black">NAIRIKA</span><br />
-          <span className="text-yellow-500">Internet</span>
+          <span className="text-emerald-400">NAIRIKA</span><br />
+          <span className="text-emerald-400">Internet</span>
         </h1>
       </Link>
 
@@ -44,12 +44,7 @@ export default function Header() {
 
       <div className="flex flex-col sm:flex-row justify-center gap-4 sm:gap-16 mt-10 text-gray-400 sm:text-gray-700 px-4">
 
-        <Link 
-          href="/plans" 
-          className="hover:text-yellow-500 transition-colors cursor-pointer font-medium"
-        >
-          Internet Plans
-        </Link>
+     
        
         
     
@@ -58,7 +53,7 @@ export default function Header() {
       <div className="bg-gray-800 text-gray-200 mt-6 px-4 py-3 w-full max-w-md mx-auto text-center cursor-pointer hover:bg-gray-900 transition-colors">
         Chat with Us – We're Here to Help 24x7!
         <br />
-        NO SIGNAL AFTER PAYMENT! CALL <span className="text-yellow-500 text-bold">0797624963</span> FOR ASSISTANCE.
+        NO SIGNAL AFTER PAYMENT! CALL <span className="text-emerald-400 text-bold">0182220948</span> FOR ASSISTANCE.
       </div>
 
     </div>

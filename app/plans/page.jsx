@@ -23,7 +23,6 @@ function PaymentContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  // Captive portal values supplied by MikroTik.
   const macAddress = searchParams.get("macAddress") || "";
   const ipAddress = searchParams.get("ipAddress") || "";
   const linkLogin = searchParams.get("linkLogin") || "";
@@ -32,6 +31,7 @@ function PaymentContent() {
   const selectedPlanId = searchParams.get("plan") || "";
   const selectedPlan = plans.find((plan) => plan.id === selectedPlanId);
 
+  const [modalOpen, setModalOpen] = useState(false);
   const [mpesaPhone, setMpesaPhone] = useState("");
   const [paymentStarted, setPaymentStarted] = useState(false);
   const [checkoutRequestId, setCheckoutRequestId] = useState("");
@@ -39,16 +39,22 @@ function PaymentContent() {
   const [error, setError] = useState("");
 
   function selectPlan(plan) {
-    const params = new URLSearchParams();
-
+    const params = new URLSearchParams(searchParams.toString());
     params.set("plan", plan.id);
 
-    if (macAddress) params.set("macAddress", macAddress);
-    if (ipAddress) params.set("ipAddress", ipAddress);
-    if (linkLogin) params.set("linkLogin", linkLogin);
-    if (linkOrig) params.set("linkOrig", linkOrig);
+    router.replace(`/plans?${params.toString()}`, { scroll: false });
 
-    router.push(`/plans?${params.toString()}`);
+    setError("");
+    setCheckoutRequestId("");
+    setPaymentStarted(false);
+    setModalOpen(true);
+  }
+
+  function closeModal() {
+    if (loading || paymentStarted) return;
+
+    setModalOpen(false);
+    setError("");
   }
 
   async function handlePayment(event) {
@@ -62,14 +68,17 @@ function PaymentContent() {
 
     const phone = mpesaPhone.trim().replace(/\s+/g, "");
 
-    if (!/^(?:07|01)\d{8}$/.test(phone) && !/^254(?:7|1)\d{8}$/.test(phone)) {
-      setError("Enter a valid Kenyan phone number, e.g. 0712345678 or 254712345678.");
+    if (
+      !/^(?:07|01)\d{8}$/.test(phone) &&
+      !/^254(?:7|1)\d{8}$/.test(phone)
+    ) {
+      setError("Enter a valid Kenyan phone number.");
       return;
     }
 
     if (!macAddress) {
       setError(
-        "Your device MAC address was not received from the Wi-Fi login page. Disconnect from Wi-Fi and reconnect to open the login page again."
+        "Device information missing. Disconnect and reconnect to the Wi-Fi."
       );
       return;
     }
@@ -111,6 +120,13 @@ function PaymentContent() {
     }
   }
 
+  function changePlan() {
+    setModalOpen(false);
+    setPaymentStarted(false);
+    setCheckoutRequestId("");
+    setError("");
+  }
+
   return (
     <main className="min-h-screen bg-slate-950 text-white">
       <Header />
@@ -126,180 +142,184 @@ function PaymentContent() {
           </h1>
 
           <p className="mx-auto mt-4 max-w-2xl text-slate-300">
-            Select a package, pay securely with M-Pesa, and wait while your
-            connection is activated.
+            Select a package, pay securely with M-Pesa, and enjoy your connection.
           </p>
         </div>
 
-        {!paymentStarted ? (
-          <>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {plans.map((plan) => {
-                const isSelected = selectedPlan?.id === plan.id;
+        {/* Wi-Fi packages */}
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {plans.map((plan) => (
+            <button
+              key={plan.id}
+              type="button"
+              onClick={() => selectPlan(plan)}
+              className="group rounded-2xl border border-white/10 bg-white/5 p-5 text-left transition hover:-translate-y-1 hover:border-emerald-400 hover:bg-emerald-400/10"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <h2 className="text-lg font-semibold">{plan.name}</h2>
 
-                return (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    onClick={() => selectPlan(plan)}
-                    className={`rounded-2xl border p-5 text-left transition ${
-                      isSelected
-                        ? "border-emerald-400 bg-emerald-400/10 ring-2 ring-emerald-400/30"
-                        : "border-white/10 bg-white/5 hover:border-emerald-400/60 hover:bg-white/10"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <h2 className="text-lg font-semibold">{plan.name}</h2>
+                <span className="rounded-full bg-emerald-400/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+                  {plan.validity}
+                </span>
+              </div>
 
-                      {isSelected && (
-                        <span className="rounded-full bg-emerald-400 px-2 py-1 text-xs font-bold text-slate-950">
-                          SELECTED
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="mt-4 text-3xl font-bold">
-                      KES {plan.price.toLocaleString("en-KE")}
-                    </p>
-
-                    <p className="mt-2 text-sm text-slate-400">
-                      Valid for {plan.validity}
-                    </p>
-
-                    <p className="mt-4 text-sm font-medium text-emerald-300">
-                      {isSelected ? "Selected plan" : "Select this plan →"}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mx-auto mt-10 max-w-xl rounded-2xl border border-white/10 bg-white/5 p-6 sm:p-8">
-              <h2 className="text-2xl font-bold">Pay with M-Pesa</h2>
-
-              <p className="mt-2 text-sm text-slate-300">
-                Select a plan above, enter your M-Pesa number, and approve the
-                payment prompt on your phone.
+              <p className="mt-5 text-3xl font-bold">
+                KES {plan.price.toLocaleString("en-KE")}
               </p>
 
-              {selectedPlan ? (
-                <div className="mt-5 rounded-xl bg-slate-900 p-4">
-                  <div className="text-sm text-slate-400">Selected package</div>
-                  <div className="mt-1 font-semibold">{selectedPlan.name}</div>
-                  <div className="mt-1 text-xl font-bold text-emerald-400">
+              <p className="mt-4 text-sm font-semibold text-emerald-300">
+                Select package →
+              </p>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Small centred payment popup */}
+      {modalOpen && selectedPlan && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={closeModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-modal-title"
+            className="relative w-full max-w-[340px] rounded-2xl border border-white/10 bg-slate-900 p-5 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {!paymentStarted ? (
+              <>
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  disabled={loading}
+                  aria-label="Close"
+                  className="absolute right-4 top-3 text-2xl text-slate-400 hover:text-white disabled:opacity-40"
+                >
+                  ×
+                </button>
+
+                <h2
+                  id="payment-modal-title"
+                  className="mb-5 pr-6 text-lg font-bold"
+                >
+                  M-Pesa Payment
+                </h2>
+
+                {/* Selected package and price */}
+                <div className="mb-5 rounded-xl border border-emerald-400/20 bg-emerald-400/10 p-4 text-center">
+                  <p className="text-xs text-slate-400">You are purchasing</p>
+
+                  <h3 className="mt-1 text-base font-bold">
+                    {selectedPlan.name}
+                  </h3>
+
+                  <p className="mt-2 text-3xl font-extrabold text-emerald-400">
                     KES {selectedPlan.price.toLocaleString("en-KE")}
-                  </div>
+                  </p>
                 </div>
-              ) : (
-                <p className="mt-5 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-200">
-                  Select a Wi-Fi package above to continue.
-                </p>
-              )}
 
-              <form onSubmit={handlePayment} className="mt-6 space-y-4">
-                <div>
-                  <label
-                    htmlFor="mpesaPhone"
-                    className="mb-2 block text-sm font-medium"
-                  >
-                    M-Pesa phone number
-                  </label>
+                <form onSubmit={handlePayment} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="mpesaPhone"
+                      className="mb-2 block text-sm font-medium"
+                    >
+                      M-Pesa Number
+                    </label>
 
-                  <input
-                    id="mpesaPhone"
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="tel"
-                    placeholder="0712345678"
-                    value={mpesaPhone}
-                    onChange={(event) => setMpesaPhone(event.target.value)}
-                    required
+                    <input
+                      id="mpesaPhone"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      placeholder="0712345678"
+                      value={mpesaPhone}
+                      onChange={(event) => setMpesaPhone(event.target.value)}
+                      required
+                      disabled={loading}
+                      className="w-full rounded-xl border border-white/15 bg-slate-950 px-4 py-3 text-white outline-none placeholder:text-slate-500 focus:border-emerald-400"
+                    />
+                  </div>
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-red-400/30 bg-red-400/10 p-2 text-xs text-red-200"
+                    >
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
                     disabled={loading}
-                    className="w-full rounded-xl border border-white/15 bg-slate-900 px-4 py-3 text-white outline-none placeholder:text-slate-500 focus:border-emerald-400"
-                  />
+                    className="w-full rounded-xl bg-emerald-400 px-4 py-3 font-bold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {loading
+                      ? "Sending prompt..."
+                      : `Pay KES ${selectedPlan.price.toLocaleString("en-KE")}`}
+                  </button>
+                </form>
+
+                <button
+                  type="button"
+                  onClick={changePlan}
+                  className="mt-4 w-full text-xs text-slate-400 hover:text-white"
+                >
+                  Change package
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-emerald-400/15 text-2xl text-emerald-400">
+                  ✓
                 </div>
 
-                {error && (
-                  <div
-                    role="alert"
-                    className="rounded-xl border border-red-400/30 bg-red-400/10 p-3 text-sm text-red-200"
-                  >
-                    {error}
-                  </div>
+                <h2
+                  id="payment-modal-title"
+                  className="mt-3 text-center text-lg font-bold"
+                >
+                  Approve Payment
+                </h2>
+
+                <p className="mt-2 text-center text-sm text-slate-300">
+                  Check your phone and enter your M-Pesa PIN to complete payment.
+                </p>
+
+                <div className="mt-4 rounded-xl bg-slate-950 p-3 text-center">
+                  <p className="text-xs text-slate-400">{selectedPlan.name}</p>
+                  <p className="mt-1 text-2xl font-bold text-emerald-400">
+                    KES {selectedPlan.price.toLocaleString("en-KE")}
+                  </p>
+                </div>
+
+                {checkoutRequestId && (
+                  <MpesaPaymentMonitor
+                    checkoutRequestId={checkoutRequestId}
+                    linkLogin={linkLogin}
+                    linkOrig={linkOrig}
+                  />
                 )}
 
                 <button
-                  type="submit"
-                  disabled={loading || !selectedPlan}
-                  className="w-full rounded-xl bg-emerald-400 px-5 py-3 font-bold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  type="button"
+                  onClick={() => {
+                    setPaymentStarted(false);
+                    setCheckoutRequestId("");
+                    setError("");
+                    setModalOpen(false);
+                  }}
+                  className="mt-4 w-full text-xs text-slate-400 underline hover:text-white"
                 >
-                  {loading
-                    ? "Initiating M-Pesa..."
-                    : selectedPlan
-                      ? `Pay KES ${selectedPlan.price.toLocaleString("en-KE")}`
-                      : "Select a plan to continue"}
+                  Return to packages
                 </button>
-              </form>
-
-              <p className="mt-4 text-center text-xs text-slate-400">
-                Your connection is activated only after payment is confirmed
-                and the MikroTik activation process succeeds.
-              </p>
-            </div>
-          </>
-        ) : (
-          <div className="mx-auto max-w-xl rounded-2xl border border-white/10 bg-white/5 p-6 text-center sm:p-8">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-400/15 text-3xl text-emerald-400">
-              ✓
-            </div>
-
-            <h2 className="mt-5 text-2xl font-bold">
-              Complete Your Payment
-            </h2>
-
-            <p className="mt-3 text-slate-300">
-              Approve the M-Pesa prompt on your phone. Keep this page open
-              while we verify payment and wait for your Wi-Fi access to be
-              activated.
-            </p>
-
-            <div className="mt-5 rounded-xl bg-slate-900 p-4 text-left">
-              <div className="text-sm text-slate-400">Package</div>
-              <div className="font-semibold">{selectedPlan?.name}</div>
-
-              <div className="mt-3 text-sm text-slate-400">Amount</div>
-              <div className="font-bold text-emerald-400">
-                KES {selectedPlan?.price.toLocaleString("en-KE")}
-              </div>
-
-              <div className="mt-3 text-sm text-slate-400">Device MAC</div>
-              <div className="break-all font-mono text-sm">
-                {macAddress || "Not provided"}
-              </div>
-            </div>
-
-            {checkoutRequestId && (
-              <MpesaPaymentMonitor
-                checkoutRequestId={checkoutRequestId}
-                linkLogin={linkLogin}
-                linkOrig={linkOrig}
-              />
+              </>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setPaymentStarted(false);
-                setCheckoutRequestId("");
-                setError("");
-              }}
-              className="mt-6 text-sm text-slate-400 underline hover:text-white"
-            >
-              Return to plans
-            </button>
           </div>
-        )}
-      </section>
+        </div>
+      )}
     </main>
   );
 }

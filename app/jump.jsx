@@ -33,7 +33,7 @@ export default function Header() {
     <div className="text-center mt-10">
       <Link href="/"> 
         <h1 className="text-5xl font-bold cursor-pointer hover:opacity-90 transition-opacity">
-          <span className="text-black">NAIRIKA</span><br />
+          <span className="text-yellow-500">NAIRIKA</span><br />
           <span className="text-yellow-500">Internet</span>
         </h1>
       </Link>
