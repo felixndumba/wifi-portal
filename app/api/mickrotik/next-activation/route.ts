@@ -1,6 +1,6 @@
 
 import { NextRequest, NextResponse } from "next/server";
-import db from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,93 +31,117 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    /*
-     * A processing payment can be reclaimed if the router claimed it
-     * more than five minutes ago but never acknowledged the result.
-     *
-     * Keep only confirmed payments with valid device and duration data.
-     */
-    const [rows]: any = await db.execute(
-      `SELECT
-         ID,
-         checkout_request_id,
-         mac_address,
-         duration_minutes
-       FROM payments
-       WHERE status = 'completed'
-         AND payment_status = 'paid'
-         AND activation_status IN ('pending', 'processing')
-         AND (
-           activation_status = 'pending'
-           OR (
-             activation_status = 'processing'
-             AND updated_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE)
-           )
-         )
-         AND mac_address IS NOT NULL
-         AND TRIM(mac_address) <> ''
-         AND duration_minutes > 0
-       ORDER BY created_at ASC
-       LIMIT 1`
-    );
+    const now = new Date();
+    const nowISO = now.toISOString();
+    const staleBefore = new Date(
+      now.getTime() - 5 * 60 * 1000
+    ).toISOString();
 
-    if (!rows || rows.length === 0) {
+    // Find a payment that has been paid but not yet activated.
+    // Expired packages must never be activated.
+    const { data: pending, error: pendingError } = await supabaseAdmin
+      .from("payments")
+      .select(
+        "id, checkout_request_id, mac_address, duration_minutes, expires_at"
+      )
+      .eq("status", "completed")
+      .eq("payment_status", "paid")
+      .eq("activation_status", "pending")
+      .not("mac_address", "is", null)
+      .gt("duration_minutes", 0)
+      .gt("expires_at", nowISO)
+      .order("created_at", { ascending: true })
+      .limit(1);
+
+    if (pendingError) throw pendingError;
+
+    let candidate = pending?.[0] || null;
+    let isPendingCandidate = Boolean(candidate);
+
+    // Reclaim a processing payment if the previous router request
+    // was abandoned for more than five minutes.
+    if (!candidate) {
+      const { data: stale, error: staleError } = await supabaseAdmin
+        .from("payments")
+        .select(
+          "id, checkout_request_id, mac_address, duration_minutes, expires_at"
+        )
+        .eq("status", "completed")
+        .eq("payment_status", "paid")
+        .eq("activation_status", "processing")
+        .lt("updated_at", staleBefore)
+        .not("mac_address", "is", null)
+        .gt("duration_minutes", 0)
+        .gt("expires_at", nowISO)
+        .order("created_at", { ascending: true })
+        .limit(1);
+
+      if (staleError) throw staleError;
+
+      candidate = stale?.[0] || null;
+      isPendingCandidate = false;
+    }
+
+    if (
+      !candidate ||
+      !String(candidate.mac_address || "").trim() ||
+      !candidate.expires_at
+    ) {
       return json({ found: false });
     }
 
-    const payment = rows[0];
+    // Atomically claim the payment.
+    // Recheck expiry so an expired payment cannot be claimed.
+    let claimQuery = supabaseAdmin
+      .from("payments")
+      .update({
+        activation_status: "processing",
+        activation_error: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", candidate.id)
+      .eq("status", "completed")
+      .eq("payment_status", "paid")
+      .gt("expires_at", new Date().toISOString());
 
-    /*
-     * Atomic claim:
-     * - pending rows can be claimed immediately;
-     * - stale processing rows can be reclaimed after five minutes;
-     * - fresh processing rows cannot be claimed by another request.
-     */
-    const [claim]: any = await db.execute(
-      `UPDATE payments
-       SET activation_status = 'processing',
-           activation_error = NULL,
-           updated_at = NOW()
-       WHERE ID = ?
-         AND status = 'completed'
-         AND payment_status = 'paid'
-         AND (
-           activation_status = 'pending'
-           OR (
-             activation_status = 'processing'
-             AND updated_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE)
-           )
-         )
-         AND mac_address IS NOT NULL
-         AND TRIM(mac_address) <> ''
-         AND duration_minutes > 0`,
-      [payment.ID]
-    );
+    if (isPendingCandidate) {
+      claimQuery = claimQuery.eq("activation_status", "pending");
+    } else {
+      claimQuery = claimQuery
+        .eq("activation_status", "processing")
+        .lt("updated_at", staleBefore);
+    }
 
-    if (!claim || claim.affectedRows !== 1) {
+    const { data: claimed, error: claimError } = await claimQuery
+      .select("id")
+      .maybeSingle();
+
+    if (claimError) throw claimError;
+
+    if (!claimed) {
       return json({ found: false });
     }
 
     console.log(
       "[MIKROTIK ACTIVATION] Payment claimed:",
-      payment.checkout_request_id
+      candidate.checkout_request_id,
+      "Expires:",
+      candidate.expires_at
     );
 
     return json({
       found: true,
       payment: {
-        checkoutRequestId: payment.checkout_request_id,
-        macAddress: payment.mac_address,
-        durationMinutes: Number(payment.duration_minutes),
+        checkoutRequestId: candidate.checkout_request_id,
+        macAddress: candidate.mac_address,
+        expiresAt: candidate.expires_at,
+        durationMinutes: Number(candidate.duration_minutes),
       },
     });
   } catch (error) {
     console.error("[MIKROTIK ACTIVATION GET ERROR]", error);
 
-    return json(
-      { error: "Activation lookup failed" },
-      500
-    );
+    return json({ error: "Activation lookup failed" }, 500);
   }
 }
 
@@ -151,50 +175,47 @@ export async function POST(request: NextRequest) {
       !checkoutRequestId ||
       !["activated", "failed"].includes(result)
     ) {
-      return json(
-        { error: "Invalid acknowledgement" },
-        400
-      );
+      return json({ error: "Invalid acknowledgement" }, 400);
     }
 
-    const [update]: any = await db.execute(
-      `UPDATE payments
-       SET activation_status = ?,
-           activated_at = CASE
-             WHEN ? = 'activated' THEN NOW()
-             ELSE activated_at
-           END,
-           activation_error = CASE
-             WHEN ? = 'failed'
-               THEN COALESCE(NULLIF(?, ''), 'Router activation failed')
-             ELSE NULL
-           END,
-           updated_at = NOW()
-       WHERE checkout_request_id = ?
-         AND activation_status = 'processing'
-         AND status = 'completed'
-         AND payment_status = 'paid'`,
-      [
-        result,
-        result,
-        result,
-        message,
-        checkoutRequestId,
-      ]
-    );
+    const update: Record<string, any> = {
+      activation_status: result,
+      activation_error:
+        result === "failed"
+          ? message || "Router activation failed"
+          : null,
+      updated_at: new Date().toISOString(),
+    };
 
-    if (!update || update.affectedRows !== 1) {
+    if (result === "activated") {
+      update.activated_at = new Date().toISOString();
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from("payments")
+      .update(update)
+      .eq("checkout_request_id", checkoutRequestId)
+      .eq("activation_status", "processing")
+      .eq("status", "completed")
+      .eq("payment_status", "paid")
+      .gt("expires_at", new Date().toISOString())
+      .select("id")
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!data) {
       return json(
         {
           error:
-            "Payment not found or not awaiting acknowledgement",
+            "Payment not found, expired, or not awaiting acknowledgement",
         },
         409
       );
     }
 
     console.log(
-      "[MIKROTIK ACTIVATION] Acknowledgement received:",
+      "[MIKROTIK ACTIVATION] Acknowledgement:",
       checkoutRequestId,
       result
     );
@@ -206,9 +227,6 @@ export async function POST(request: NextRequest) {
       error
     );
 
-    return json(
-      { error: "Acknowledgement failed" },
-      500
-    );
+    return json({ error: "Acknowledgement failed" }, 500);
   }
 }

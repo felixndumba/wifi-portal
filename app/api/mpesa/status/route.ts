@@ -1,33 +1,25 @@
-
 import { NextRequest, NextResponse } from "next/server";
-import db from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
-  const checkoutRequestId = request.nextUrl.searchParams
-    .get("checkoutRequestId")
-    ?.trim();
+const headers = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache",
+};
 
-  const headers = {
-    "Cache-Control": "no-store, no-cache, must-revalidate",
-    Pragma: "no-cache",
-  };
+export async function GET(request: NextRequest) {
+  const checkoutRequestId = request.nextUrl.searchParams.get("checkoutRequestId")?.trim();
 
   if (!checkoutRequestId) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Missing checkoutRequestId.",
-      },
-      { status: 400, headers }
-    );
+    return NextResponse.json({ success: false, error: "Missing checkoutRequestId." }, { status: 400, headers });
   }
 
   try {
-    const [rows]: any = await db.execute(
-      `SELECT
+    const { data: row, error } = await supabaseAdmin
+      .from("payments")
+      .select(`
         checkout_request_id,
         status,
         payment_status,
@@ -37,87 +29,49 @@ export async function GET(request: NextRequest) {
         mpesa_receipt,
         activation_error,
         activated_at
-      FROM payments
-      WHERE checkout_request_id = ?
-      LIMIT 1`,
-      [checkoutRequestId]
-    );
+      `)
+      .eq("checkout_request_id", checkoutRequestId)
+      .maybeSingle();
 
-    if (!rows || rows.length === 0) {
-      return NextResponse.json(
-        {
-          success: false,
-          status: "unknown",
-          error: "Payment record not found.",
-        },
-        { status: 404, headers }
-      );
+    if (error) throw error;
+
+    if (!row) {
+      return NextResponse.json({
+        success: false,
+        status: "unknown",
+        error: "Payment record not found.",
+      }, { status: 404, headers });
     }
 
-    const row = rows[0];
+    const raw = String(row.payment_status || row.status || "pending").toLowerCase();
+    let paymentStatus = raw;
 
-    // Payment and activation are separate states.
-    const rawPaymentStatus = String(
-      row.payment_status || row.status || "pending"
-    ).toLowerCase();
+    if (["completed", "success"].includes(raw)) paymentStatus = "paid";
+    else if (raw === "expired") paymentStatus = "timeout";
+    else if (["canceled", "cancelled"].includes(raw)) paymentStatus = "cancelled";
+    else if (["error", "failed"].includes(raw)) paymentStatus = "failed";
 
-    let paymentStatus = rawPaymentStatus;
+    const activationStatus = String(row.activation_status || "pending").toLowerCase();
 
-    if (
-      rawPaymentStatus === "completed" ||
-      rawPaymentStatus === "success"
-    ) {
-      paymentStatus = "paid";
-    } else if (rawPaymentStatus === "expired") {
-      paymentStatus = "timeout";
-    } else if (
-      rawPaymentStatus === "cancelled" ||
-      rawPaymentStatus === "canceled"
-    ) {
-      paymentStatus = "cancelled";
-    } else if (
-      rawPaymentStatus === "failed" ||
-      rawPaymentStatus === "error"
-    ) {
-      paymentStatus = "failed";
-    }
-
-    const activationStatus = String(
-      row.activation_status || "pending"
-    ).toLowerCase();
-
-    return NextResponse.json(
-      {
-        success: true,
-        payment: {
-          checkoutRequestId: row.checkout_request_id,
-
-          // Kept for compatibility with the existing monitor.
-          status: paymentStatus,
-          payment_status: paymentStatus,
-
-          activation_status: activationStatus,
-          activationStatus,
-
-          packageName: row.package_name || null,
-          amount: Number(row.amount || 0),
-          receipt: row.mpesa_receipt || null,
-
-          activationError: row.activation_error || null,
-          activatedAt: row.activated_at || null,
-        },
+    return NextResponse.json({
+      success: true,
+      payment: {
+        checkoutRequestId: row.checkout_request_id,
+        status: paymentStatus,
+        payment_status: paymentStatus,
+        activation_status: activationStatus,
+        activationStatus,
+        packageName: row.package_name || null,
+        package_name: row.package_name || null,
+        amount: Number(row.amount || 0),
+        receipt: row.mpesa_receipt || null,
+        mpesa_receipt_number: row.mpesa_receipt || null,
+        activationError: row.activation_error || null,
+        activatedAt: row.activated_at || null,
       },
-      { status: 200, headers }
-    );
+    }, { status: 200, headers });
   } catch (error) {
     console.error("[MPESA STATUS API ERROR]", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Could not check payment status.",
-      },
-      { status: 500, headers }
-    );
+    return NextResponse.json({ success: false, error: "Could not check payment status." }, { status: 500, headers });
   }
 }
