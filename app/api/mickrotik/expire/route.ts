@@ -20,13 +20,9 @@ function authorized(request: NextRequest) {
 }
 
 function json(data: unknown, status = 200) {
-  return NextResponse.json(data, {
-    status,
-    headers: HEADERS,
-  });
+  return NextResponse.json(data, { status, headers: HEADERS });
 }
 
-// Return paid accounts whose expiry has passed.
 export async function GET(request: NextRequest) {
   if (!authorized(request)) {
     return json({ error: "Unauthorized" }, 401);
@@ -35,36 +31,69 @@ export async function GET(request: NextRequest) {
   try {
     const now = new Date().toISOString();
 
-    const { data, error } = await supabaseAdmin
+    // Find activated payments whose expiry time has passed.
+    const { data: expiredPayments, error } = await supabaseAdmin
       .from("payments")
-      .select("checkout_request_id, mac_address, expires_at")
+      .select("id, checkout_request_id, mac_address, expires_at")
       .eq("status", "completed")
       .eq("payment_status", "paid")
       .eq("activation_status", "activated")
       .not("mac_address", "is", null)
-      .not("expires_at", "is", null)
       .lte("expires_at", now)
       .order("expires_at", { ascending: true })
       .limit(100);
 
     if (error) throw error;
 
-    return json({
-      found: Boolean(data?.length),
-      accounts: (data || []).map((payment) => ({
-        checkoutRequestId: payment.checkout_request_id,
-        macAddress: payment.mac_address,
-        expiresAt: payment.expires_at,
-      })),
-    });
-  } catch (error) {
-    console.error("[MIKROTIK EXPIRY LOOKUP ERROR]", error);
+    // Do not disable a MAC that has another valid paid package.
+    for (const payment of expiredPayments || []) {
+      const mac = String(payment.mac_address || "").trim();
 
+      if (!mac || !payment.checkout_request_id) continue;
+
+      const { data: validPayment, error: validError } =
+        await supabaseAdmin
+          .from("payments")
+          .select("id")
+          .eq("status", "completed")
+          .eq("payment_status", "paid")
+          .eq("mac_address", mac)
+          .in("activation_status", [
+            "pending",
+            "processing",
+            "activated",
+          ])
+          .gt("expires_at", now)
+          .limit(1)
+          .maybeSingle();
+
+      if (validError) throw validError;
+
+      if (validPayment) continue;
+
+      console.log(
+        "[MIKROTIK EXPIRY] Expired payment found:",
+        payment.checkout_request_id,
+        mac
+      );
+
+      return json({
+        found: true,
+        payment: {
+          checkoutRequestId: payment.checkout_request_id,
+          macAddress: mac,
+          expiresAt: payment.expires_at,
+        },
+      });
+    }
+
+    return json({ found: false });
+  } catch (error) {
+    console.error("[MIKROTIK EXPIRY GET ERROR]", error);
     return json({ error: "Expiry lookup failed" }, 500);
   }
 }
 
-// Mark an expired account as processed after the router disables it.
 export async function POST(request: NextRequest) {
   if (!authorized(request)) {
     return json({ error: "Unauthorized" }, 401);
@@ -81,39 +110,40 @@ export async function POST(request: NextRequest) {
       return json({ error: "Missing checkoutRequestId" }, 400);
     }
 
+    const now = new Date().toISOString();
+
     const { data, error } = await supabaseAdmin
       .from("payments")
       .update({
         activation_status: "expired",
-        activation_error: "Package expired; HotSpot account disabled",
-        updated_at: new Date().toISOString(),
+        activation_error: null,
+        updated_at: now,
       })
       .eq("checkout_request_id", checkoutRequestId)
       .eq("status", "completed")
       .eq("payment_status", "paid")
       .eq("activation_status", "activated")
-      .not("expires_at", "is", null)
-      .lte("expires_at", new Date().toISOString())
+      .lte("expires_at", now)
       .select("id")
       .maybeSingle();
 
     if (error) throw error;
 
     if (!data) {
-      return json({
-        error: "Payment not found, not activated, or not yet expired",
-      }, 409);
+      return json(
+        { error: "Payment not found or not eligible for expiry" },
+        409
+      );
     }
 
     console.log(
-      "[MIKROTIK EXPIRY] Account marked expired:",
+      "[MIKROTIK EXPIRY] Payment expired:",
       checkoutRequestId
     );
 
     return json({ success: true });
   } catch (error) {
-    console.error("[MIKROTIK EXPIRY ACK ERROR]", error);
-
+    console.error("[MIKROTIK EXPIRY POST ERROR]", error);
     return json({ error: "Expiry acknowledgement failed" }, 500);
   }
 }
